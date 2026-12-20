@@ -1,0 +1,500 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VOICE RACE by BAYUKIN</title>
+
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="https://cdn.jsdelivr.net/npm/qrcodejs@1.0.0/qrcode.min.js"></script>
+
+<style>
+*{box-sizing:border-box}
+body{
+margin:0;
+min-height:100vh;
+background:radial-gradient(ellipse at top,#172c60,#050812 70%);
+color:white;
+font-family:Arial,sans-serif;
+text-align:center;
+}
+h1{
+font-size:clamp(38px,7vw,100px);
+font-style:italic;
+margin:25px 0 0;
+color:#fff;
+text-shadow:0 0 25px #00c8ff;
+}
+.brand{
+letter-spacing:7px;
+color:#00d9ff;
+margin-bottom:25px;
+}
+button,input{
+padding:16px;
+border-radius:12px;
+font-size:18px;
+margin:7px;
+}
+button{
+border:0;
+background:linear-gradient(120deg,#006aff,#00d9ff);
+color:white;
+font-weight:bold;
+cursor:pointer;
+}
+button:disabled{opacity:.4}
+input{
+max-width:90%;
+background:#172039;
+border:1px solid #00c8ff;
+color:white;
+}
+#qr{
+background:white;
+padding:12px;
+display:table;
+margin:15px auto;
+border-radius:12px;
+}
+.track{
+position:relative;
+height:65px;
+background:#202633;
+border-bottom:3px dashed #8992a3;
+border-radius:8px;
+margin:8px 0;
+overflow:hidden;
+}
+.car{
+position:absolute;
+top:25px;
+font-size:30px;
+transition:left 1s linear;
+}
+.driver{
+position:absolute;
+left:12px;
+top:5px;
+font-size:15px;
+}
+.finish{
+position:absolute;
+right:0;
+height:100%;
+width:20px;
+background:repeating-conic-gradient(
+white 0% 25%,black 0% 50%
+) 0/20px 20px;
+}
+#tracks{
+width:95%;
+max-width:1400px;
+margin:auto;
+}
+.meter{
+width:90%;
+max-width:500px;
+height:30px;
+margin:20px auto;
+background:#222;
+border-radius:20px;
+overflow:hidden;
+}
+#level{
+height:100%;
+width:0%;
+background:linear-gradient(90deg,#00ff88,#ffdd00,#ff3355);
+}
+#status{
+font-size:25px;
+color:#ffdf62;
+margin:20px;
+}
+#progress{
+font-size:65px;
+font-weight:bold;
+}
+footer{
+padding:25px;
+color:#8da2bd;
+letter-spacing:3px;
+}
+</style>
+</head>
+
+<body>
+
+<h1>VOICE RACE</h1>
+<div class="brand">BY BAYUKIN</div>
+
+<div id="app"></div>
+<div id="status"></div>
+
+<footer>ВАШ ВЕДУЧИЙ МІША БАЮКІН</footer>
+
+<script>
+const db = supabase.createClient(
+'https://jqyyaispofoegycaznfe.supabase.co',
+'sb_publishable_LzgNn5tEqpTmAc1TdREGOw_EFryrouu'
+);
+
+const app = document.getElementById('app');
+const statusBox = document.getElementById('status');
+
+let room, player, user, timer;
+let stream, audio, analyser;
+let progress = 0;
+let running = false;
+let busy = false;
+let mode = '';
+
+function status(message){
+statusBox.textContent = message;
+}
+
+function check(result){
+if(result.error) throw result.error;
+return result.data;
+}
+
+async function login(){
+const result = await db.auth.getSession();
+let session = result.data.session;
+
+if(!session){
+const data = check(await db.auth.signInAnonymously());
+session = data.session;
+}
+
+user = session.user;
+}
+
+function home(){
+app.innerHTML = `
+<button id="host">🎤 Створити гонку</button>
+<br>
+<input id="code" placeholder="Код гри" maxlength="6">
+<button id="join">Приєднатися</button>
+`;
+
+document.getElementById('host').onclick =
+()=>safe(createRoom);
+
+document.getElementById('join').onclick =
+()=>joinForm(document.getElementById('code').value.trim().toUpperCase());
+}
+
+async function safe(fn){
+try{
+await fn();
+}catch(e){
+status('Помилка: '+e.message);
+}
+}
+
+async function createRoom(){
+await login();
+
+const code = crypto.randomUUID()
+.replaceAll('-','').slice(0,6).toUpperCase();
+
+room = check(await db.from('rooms')
+.insert({code})
+.select().single());
+
+mode = 'host';
+
+app.innerHTML = `
+<h2>КОД ГРИ: ${code}</h2>
+<div id="qr"></div>
+<h3 id="count">Учасників: 0</h3>
+<button id="start">🏁 СТАРТ</button>
+<button id="stop">ФІНІШ</button>
+<button id="full">На весь екран</button>
+<button id="again">Нова гонка</button>
+<div id="tracks"></div>
+`;
+
+const url = new URL(location.href);
+url.search = '';
+url.searchParams.set('room',code);
+
+new QRCode(document.getElementById('qr'),{
+text:url.href,width:170,height:170
+});
+
+document.getElementById('start').onclick =
+()=>safe(startRace);
+
+document.getElementById('stop').onclick =
+()=>safe(finishRace);
+
+document.getElementById('full').onclick =
+()=>safe(()=>document.documentElement.requestFullscreen());
+
+document.getElementById('again').onclick =
+()=>location.href=location.pathname;
+
+status('Очікуємо учасників');
+poll();
+}
+
+async function startRace(){
+if(room.status !== 'waiting') return;
+
+room = check(await db.from('rooms')
+.update({
+status:'running',
+started_at:new Date(Date.now()+5000).toISOString()
+})
+.eq('id',room.id).select().single());
+}
+
+async function finishRace(){
+room = check(await db.from('rooms')
+.update({status:'finished'})
+.eq('id',room.id).select().single());
+}
+
+function joinForm(code){
+if(!code){
+status('Введіть код гри');
+return;
+}
+
+app.innerHTML = `
+<h2>Приєднуйся до гонки!</h2>
+<input id="name" placeholder="Твоє ім’я" maxlength="24">
+<br>
+<button id="enter">УВІЙТИ В ГРУ</button>
+`;
+
+document.getElementById('enter').onclick =
+()=>safe(()=>joinRoom(code));
+}
+
+async function joinRoom(code){
+const name = document.getElementById('name').value.trim();
+
+if(!name){
+status('Введіть своє ім’я');
+return;
+}
+
+await login();
+
+room = check(await db.from('rooms')
+.select('*').eq('code',code).single());
+
+let existing = check(await db.from('players')
+.select('*').eq('room_id',room.id)
+.eq('user_id',user.id).maybeSingle());
+
+if(existing){
+player = existing;
+}else{
+if(room.status !== 'waiting')
+throw new Error('Гонка вже почалася');
+
+player = check(await db.from('players')
+.insert({room_id:room.id,name})
+.select().single());
+}
+
+progress = player.progress;
+mode = 'player';
+
+app.innerHTML = `
+<h2 id="playerName"></h2>
+<div id="progress">0%</div>
+<div class="meter"><div id="level"></div></div>
+<button id="mic">🎤 Увімкнути мікрофон</button>
+<p>Говори або співай у мікрофон!</p>
+`;
+
+document.getElementById('playerName').textContent =
+player.name;
+
+document.getElementById('mic').onclick =
+()=>safe(enableMic);
+
+status('Очікуємо старту');
+poll();
+}
+
+async function enableMic(){
+if(analyser) return;
+
+stream = await navigator.mediaDevices.getUserMedia({
+audio:true
+});
+
+const Audio = window.AudioContext ||
+window.webkitAudioContext;
+
+audio = new Audio();
+await audio.resume();
+
+analyser = audio.createAnalyser();
+analyser.fftSize = 512;
+
+audio.createMediaStreamSource(stream)
+.connect(analyser);
+
+document.getElementById('mic').disabled = true;
+
+const data = new Uint8Array(analyser.fftSize);
+
+function frame(){
+if(!analyser) return;
+
+analyser.getByteTimeDomainData(data);
+
+let sum = 0;
+
+for(const value of data){
+sum += ((value-128)/128)**2;
+}
+
+const volume = Math.sqrt(sum/data.length);
+
+document.getElementById('level').style.width =
+Math.min(100,volume*450)+'%';
+
+requestAnimationFrame(frame);
+}
+
+frame();
+}
+
+function stopMic(){
+if(stream) stream.getTracks().forEach(t=>t.stop());
+if(audio) audio.close();
+analyser = null;
+running = false;
+}
+
+function drawPlayers(players){
+const tracks = document.getElementById('tracks');
+tracks.replaceChildren();
+
+document.getElementById('count').textContent =
+'Учасників: '+players.length;
+
+for(const p of players.slice(0,12)){
+const track = document.createElement('div');
+track.className = 'track';
+
+const name = document.createElement('div');
+name.className = 'driver';
+name.textContent = p.name+' — '+Math.floor(p.progress)+'%';
+
+const car = document.createElement('div');
+car.className = 'car';
+car.textContent = '🏎️';
+car.style.left = (p.progress*.9)+'%';
+
+const finish = document.createElement('div');
+finish.className = 'finish';
+
+track.append(name,finish,car);
+tracks.append(track);
+}
+}
+
+async function tick(){
+if(busy) return;
+busy = true;
+
+try{
+room = check(await db.from('rooms')
+.select('*').eq('id',room.id).single());
+
+const seconds = room.started_at
+? Math.ceil((Date.parse(room.started_at)-Date.now())/1000)
+: 0;
+
+running = room.status === 'running' && seconds <= 0;
+
+if(room.status === 'waiting')
+status('Очікуємо старту');
+
+if(room.status === 'running')
+status(seconds>0 ? 'СТАРТ ЧЕРЕЗ '+seconds : 'ГОНКА!');
+
+if(mode === 'host'){
+const players = check(await db.from('players')
+.select('id,name,progress')
+.eq('room_id',room.id)
+.order('progress',{ascending:false})
+.order('created_at',{ascending:true}));
+
+drawPlayers(players);
+
+document.getElementById('start').disabled =
+room.status !== 'waiting';
+
+if(running && players.some(p=>p.progress>=100)){
+await finishRace();
+}
+
+if(room.status === 'finished'){
+status(players.length
+? '🏆 ПЕРЕМОЖЕЦЬ: '+players[0].name
+: 'Гонку завершено');
+clearInterval(timer);
+}
+}
+
+if(mode === 'player'){
+if(running && analyser && progress<100){
+const data = new Uint8Array(analyser.fftSize);
+analyser.getByteTimeDomainData(data);
+
+let sum = 0;
+
+for(const v of data){
+sum += ((v-128)/128)**2;
+}
+
+const volume = Math.sqrt(sum/data.length);
+
+progress = Math.min(100,
+progress+Math.max(0,volume-.025)*28);
+
+check(await db.from('players')
+.update({progress})
+.eq('id',player.id));
+
+document.getElementById('progress').textContent =
+Math.floor(progress)+'%';
+}
+
+if(room.status === 'finished'){
+stopMic();
+status('🏁 Гонку завершено!');
+clearInterval(timer);
+}
+}
+}catch(e){
+status('Помилка: '+e.message);
+}finally{
+busy = false;
+}
+}
+
+function poll(){
+clearInterval(timer);
+tick();
+timer = setInterval(tick,1000);
+}
+
+const code = new URLSearchParams(location.search).get('room');
+
+if(code) joinForm(code);
+else home();
+</script>
+
+</body>
+</html>
